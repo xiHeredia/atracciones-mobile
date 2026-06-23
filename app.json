@@ -1,0 +1,27 @@
+{
+  "expo": {
+    "name": "Atracciones",
+    "slug": "atracciones-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "jsEngine": "jsc",
+    "userInterfaceStyle": "light",
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#efe9dc"
+      }
+    },
+    "web": {
+      "bundler": "metro"
+    },
+    "extra": {
+      "apiUrl": "https://api-gateway-tbt8.onrender.com"
+    }
+  }
+}
