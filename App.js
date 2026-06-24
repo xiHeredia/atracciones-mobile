@@ -18,7 +18,6 @@ import {
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
 import {
-  adminCreateProductExperience,
   confirmarPago,
   createReserva,
   getAtraccion,
@@ -26,7 +25,6 @@ import {
   hasRole,
   idOf,
   listAtracciones,
-  listDestinos,
   listHorarios,
   listTickets,
   login,
@@ -64,9 +62,15 @@ const DEFAULT_CUSTOMER = {
   direccion: "Quito"
 };
 
+const DEFAULT_PAYMENT = {
+  cardName: "",
+  cardNumber: "",
+  expiry: "",
+  cvv: ""
+};
+
 const money = (value) => Number(value || 0).toFixed(2);
 const first = (items) => (Array.isArray(items) && items.length ? items[0] : null);
-const tomorrowPlus = (days) => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
 
 export default function App() {
   const [user, setUser] = useState(null);
@@ -281,7 +285,10 @@ function DetailScreen({ guid, user, onLogin, onBack, onCatalogRefresh }) {
   const [cantidad, setCantidad] = useState("1");
   const [reserva, setReserva] = useState(null);
   const [factura, setFactura] = useState(null);
+  const [paymentStarted, setPaymentStarted] = useState(false);
   const [customer, setCustomer] = useState(DEFAULT_CUSTOMER);
+  const [payment, setPayment] = useState(DEFAULT_PAYMENT);
+  const [paymentError, setPaymentError] = useState("");
 
   const selectedTicket = tickets.find((item) => item.id === ticketId) || first(tickets);
   const selectedHorario = horarios.find((item) => item.id === horarioId) || first(horarios);
@@ -352,6 +359,12 @@ function DetailScreen({ guid, user, onLogin, onBack, onCatalogRefresh }) {
       };
       const created = await createReserva(payload, user.token);
       setReserva(created);
+      setPaymentStarted(false);
+      setPayment((prev) => ({
+        ...prev,
+        cardName: prev.cardName || `${customer.nombres} ${customer.apellidos}`.trim()
+      }));
+      setPaymentError("");
       await load();
       await onCatalogRefresh?.();
     } catch (err) {
@@ -370,9 +383,16 @@ function DetailScreen({ guid, user, onLogin, onBack, onCatalogRefresh }) {
 
   async function pagar() {
     if (!reserva) return;
+    const validation = validatePayment(payment, customer);
+    if (validation) {
+      setPaymentError(validation);
+      return;
+    }
+
     const reservaGuid = reserva.rev_guid || reserva.guid || reserva.reservaGuid;
     setPaying(true);
     setError("");
+    setPaymentError("");
     try {
       const invoice = await confirmarPago(
         reservaGuid,
@@ -387,7 +407,7 @@ function DetailScreen({ guid, user, onLogin, onBack, onCatalogRefresh }) {
       );
       setFactura(invoice);
     } catch (err) {
-      setError(err.message || "No se pudo confirmar el pago.");
+      setPaymentError(readableError(err, "No se pudo confirmar el pago."));
     } finally {
       setPaying(false);
     }
@@ -439,77 +459,91 @@ function DetailScreen({ guid, user, onLogin, onBack, onCatalogRefresh }) {
 
           {user?.token && (
             <>
-              <Text style={styles.label}>Ticket</Text>
-              {tickets.map((ticket) => (
-                <OptionRow
-                  key={ticket.id}
-                  active={(selectedTicket?.id || ticketId) === ticket.id}
-                  title={`${ticket.titulo} - $${money(ticket.precio)}`}
-                  subtitle={`Cupos ticket ${ticket.cupos}`}
-                  onPress={() => setTicketId(ticket.id)}
-                />
-              ))}
-
-              <Text style={styles.label}>Horario</Text>
-              {horarios.map((horario) => (
-                <OptionRow
-                  key={horario.id}
-                  active={(selectedHorario?.id || horarioId) === horario.id}
-                  title={`${horario.fecha} ${horario.horaInicio || ""}`}
-                  subtitle={`${horario.horaFin || "sin fin"} / cupos ${horario.cupos}`}
-                  onPress={() => setHorarioId(horario.id)}
-                />
-              ))}
-
-              {horarios.length === 0 && <Notice type="bad" text="No hay horarios con cupos disponibles." />}
-
-              <Text style={styles.label}>Cantidad</Text>
-              <View style={styles.qtyRow}>
-                <Pressable style={styles.qtyButton} onPress={() => setCantidad(String(Math.max(1, Number(cantidad || 1) - 1)))}>
-                  <Text style={styles.qtyText}>-</Text>
-                </Pressable>
-                <TextInput
-                  value={cantidad}
-                  onChangeText={(value) => setCantidad(value.replace(/\D/g, ""))}
-                  keyboardType="number-pad"
-                  style={[styles.input, styles.qtyInput]}
-                />
-                <Pressable style={styles.qtyButton} onPress={() => setCantidad(String(Number(cantidad || 0) + 1))}>
-                  <Text style={styles.qtyText}>+</Text>
-                </Pressable>
-              </View>
-
-              <CustomerForm value={customer} onChange={setCustomer} />
-
-              <View style={styles.totalBox}>
-                <Text style={styles.totalLabel}>Total estimado</Text>
-                <Text style={styles.totalPrice}>${money(total)}</Text>
-              </View>
-
-              {error ? <Notice type="bad" text={error} /> : null}
-              {reserva && !factura && (
-                <Notice
-                  type="good"
-                  text={`Reserva creada: ${reserva.rev_codigo || reserva.codigo || reserva.rev_guid || "OK"}`}
-                />
-              )}
-              {factura && (
-                <Receipt factura={factura} reserva={reserva} />
-              )}
-
               {!reserva ? (
-                <PrimaryButton label={saving ? "Reservando..." : "Confirmar reserva"} disabled={saving || !horarios.length} onPress={reservar} />
-              ) : !factura ? (
-                <PrimaryButton label={paying ? "Procesando..." : "Pagar y emitir factura"} disabled={paying} onPress={pagar} />
-              ) : (
-                <PrimaryButton
-                  label="Crear otra reserva"
-                  onPress={() => {
-                    setReserva(null);
-                    setFactura(null);
-                    load();
-                  }}
+                <>
+                  <Text style={styles.label}>Ticket</Text>
+                  {tickets.map((ticket) => (
+                    <OptionRow
+                      key={ticket.id}
+                      active={(selectedTicket?.id || ticketId) === ticket.id}
+                      title={`${ticket.titulo} - $${money(ticket.precio)}`}
+                      subtitle={`Cupos ticket ${ticket.cupos}`}
+                      onPress={() => setTicketId(ticket.id)}
+                    />
+                  ))}
+
+                  <Text style={styles.label}>Horario</Text>
+                  {horarios.map((horario) => (
+                    <OptionRow
+                      key={horario.id}
+                      active={(selectedHorario?.id || horarioId) === horario.id}
+                      title={`${horario.fecha} ${horario.horaInicio || ""}`}
+                      subtitle={`${horario.horaFin || "sin fin"} / cupos ${horario.cupos}`}
+                      onPress={() => setHorarioId(horario.id)}
+                    />
+                  ))}
+
+                  {horarios.length === 0 && <Notice type="bad" text="No hay horarios con cupos disponibles." />}
+
+                  <Text style={styles.label}>Cantidad</Text>
+                  <View style={styles.qtyRow}>
+                    <Pressable style={styles.qtyButton} onPress={() => setCantidad(String(Math.max(1, Number(cantidad || 1) - 1)))}>
+                      <Text style={styles.qtyText}>-</Text>
+                    </Pressable>
+                    <TextInput
+                      value={cantidad}
+                      onChangeText={(value) => setCantidad(value.replace(/\D/g, ""))}
+                      keyboardType="number-pad"
+                      style={[styles.input, styles.qtyInput]}
+                    />
+                    <Pressable style={styles.qtyButton} onPress={() => setCantidad(String(Number(cantidad || 0) + 1))}>
+                      <Text style={styles.qtyText}>+</Text>
+                    </Pressable>
+                  </View>
+
+                  <CustomerForm value={customer} onChange={setCustomer} />
+
+                  <View style={styles.totalBox}>
+                    <Text style={styles.totalLabel}>Total estimado</Text>
+                    <Text style={styles.totalPrice}>${money(total)}</Text>
+                  </View>
+
+                  {error ? <Notice type="bad" text={error} /> : null}
+                  <PrimaryButton label={saving ? "Reservando..." : "Confirmar reserva"} disabled={saving || !horarios.length} onPress={reservar} />
+                </>
+              ) : !factura && !paymentStarted ? (
+                <ReservationCreatedPanel
+                  reserva={reserva}
+                  total={reservationTotal(reserva, total)}
+                  onConfirm={() => setPaymentStarted(true)}
                 />
+              ) : !factura ? (
+                <PaymentGateway
+                  reserva={reserva}
+                  total={reservationTotal(reserva, total)}
+                  customer={customer}
+                  onCustomerChange={setCustomer}
+                  payment={payment}
+                  onPaymentChange={setPayment}
+                  error={paymentError || error}
+                  paying={paying}
+                  onPay={pagar}
+                />
+              ) : (
+                <>
+                  <Receipt factura={factura} reserva={reserva} />
+                  <PrimaryButton
+                    label="Crear otra reserva"
+                    onPress={() => {
+                      setReserva(null);
+                      setFactura(null);
+                      setPaymentStarted(false);
+                      setPayment(DEFAULT_PAYMENT);
+                      setPaymentError("");
+                      load();
+                    }}
+                  />
+                </>
               )}
             </>
           )}
@@ -519,11 +553,25 @@ function DetailScreen({ guid, user, onLogin, onBack, onCatalogRefresh }) {
   );
 }
 
-function CustomerForm({ value, onChange }) {
+function ReservationCreatedPanel({ reserva, total, onConfirm }) {
+  return (
+    <View style={styles.reservationCreatedPanel}>
+      <Notice type="good" text={`Reserva creada correctamente. Codigo: ${reservationCode(reserva)}`} />
+      <View style={styles.totalBox}>
+        <Text style={styles.totalLabel}>Total estimado</Text>
+        <Text style={styles.totalPrice}>${money(total)}</Text>
+      </View>
+      <PrimaryButton label="Confirmar pago" onPress={onConfirm} />
+    </View>
+  );
+}
+
+function CustomerForm({ value, onChange, title = "Datos del cliente", helper }) {
   const update = (key, next) => onChange({ ...value, [key]: next });
   return (
     <View style={styles.formBlock}>
-      <Text style={styles.sectionTitle}>Datos del cliente</Text>
+      <Text style={styles.sectionTitle}>{title}</Text>
+      {helper ? <Text style={styles.smallMuted}>{helper}</Text> : null}
       <LabeledInput label="Nombres" value={value.nombres} onChangeText={(v) => update("nombres", v)} />
       <LabeledInput label="Apellidos" value={value.apellidos} onChangeText={(v) => update("apellidos", v)} />
       <LabeledInput label="Correo" value={value.correo} keyboardType="email-address" onChangeText={(v) => update("correo", v)} />
@@ -532,8 +580,98 @@ function CustomerForm({ value, onChange }) {
   );
 }
 
+function PaymentGateway({
+  reserva,
+  total,
+  customer,
+  onCustomerChange,
+  payment,
+  onPaymentChange,
+  error,
+  paying,
+  onPay
+}) {
+  const updatePayment = (key, value) => {
+    let next = value;
+    if (key === "cardNumber") next = formatCardNumber(value);
+    if (key === "expiry") next = formatExpiry(value);
+    if (key === "cvv") next = String(value || "").replace(/\D/g, "").slice(0, 4);
+    onPaymentChange({ ...payment, [key]: next });
+  };
+
+  return (
+    <View style={styles.paymentPanel}>
+      <Text style={styles.eyebrow}>Pago seguro</Text>
+      <Text style={styles.sectionTitle}>Confirma tu pago</Text>
+      <Text style={styles.detailText}>
+        Tu reserva ya fue creada. Al confirmar el pago se emitira y guardara la factura con tus datos.
+      </Text>
+
+      <View style={styles.paymentSummary}>
+        <View style={styles.paymentSummaryCell}>
+          <Text style={styles.invoiceLabel}>Reserva</Text>
+          <Text style={styles.receiptValue}>{reservationCode(reserva)}</Text>
+        </View>
+        <View style={styles.paymentSummaryCell}>
+          <Text style={styles.invoiceLabel}>Total</Text>
+          <Text style={styles.receiptValue}>${money(total)}</Text>
+        </View>
+      </View>
+
+      <View style={styles.cardPreview}>
+        <Text style={styles.cardPreviewLabel}>Tarjeta</Text>
+        <Text style={styles.cardNumber}>{maskCard(payment.cardNumber)}</Text>
+        <View style={styles.cardPreviewFooter}>
+          <Text style={styles.cardName}>{payment.cardName || "Nombre del titular"}</Text>
+          <Text style={styles.cardName}>{payment.expiry || "MM/AA"}</Text>
+        </View>
+      </View>
+
+      <LabeledInput
+        label="Nombre en la tarjeta"
+        value={payment.cardName}
+        onChangeText={(value) => updatePayment("cardName", value)}
+      />
+      <LabeledInput
+        label="Numero de tarjeta"
+        value={payment.cardNumber}
+        keyboardType="number-pad"
+        onChangeText={(value) => updatePayment("cardNumber", value)}
+      />
+      <View style={styles.twoCols}>
+        <LabeledInput
+          label="Vencimiento"
+          value={payment.expiry}
+          keyboardType="number-pad"
+          onChangeText={(value) => updatePayment("expiry", value)}
+          helper="MM/AA"
+          style={styles.flexField}
+        />
+        <LabeledInput
+          label="CVV"
+          value={payment.cvv}
+          keyboardType="number-pad"
+          secureTextEntry
+          onChangeText={(value) => updatePayment("cvv", value)}
+          style={styles.flexField}
+        />
+      </View>
+
+      <CustomerForm
+        title="Datos para facturacion"
+        helper="Estos datos quedaran asociados a la factura emitida."
+        value={customer}
+        onChange={onCustomerChange}
+      />
+
+      {error ? <Notice type="bad" text={error} /> : null}
+      <PrimaryButton label={paying ? "Procesando pago..." : "Pagar y emitir factura"} disabled={paying} onPress={onPay} />
+    </View>
+  );
+}
+
 function AdminScreen({ user, onLogin, onCreated }) {
-  const [activeKey, setActiveKey] = useState("product");
+  const [activeKey, setActiveKey] = useState("atracciones");
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -560,12 +698,7 @@ function AdminScreen({ user, onLogin, onCreated }) {
   }, [rows, search]);
 
   useEffect(() => {
-    if (isAdmin && current.special !== "product") loadRows();
-    if (current.special === "product") {
-      setRows([]);
-      setError("");
-      setSearch("");
-    }
+    if (isAdmin) loadRows();
   }, [activeKey, isAdmin]);
 
   if (!user?.token || !isAdmin) {
@@ -818,11 +951,7 @@ function AdminScreen({ user, onLogin, onCreated }) {
       <ScrollView
         style={styles.screen}
         contentContainerStyle={styles.content}
-        refreshControl={
-          current.special === "product"
-            ? undefined
-            : <RefreshControl refreshing={loading} onRefresh={loadRows} />
-        }
+        refreshControl={<RefreshControl refreshing={loading} onRefresh={loadRows} />}
       >
         <View style={styles.panel}>
           <Text style={styles.eyebrow}>Panel de administracion</Text>
@@ -842,10 +971,7 @@ function AdminScreen({ user, onLogin, onCreated }) {
           ))}
         </ScrollView>
 
-        {current.special === "product" ? (
-          <AdminProductPanel user={user} onCreated={onCreated} />
-        ) : (
-          <>
+        <>
             <View style={styles.adminToolbar}>
               <TextInput
                 value={search}
@@ -886,8 +1012,7 @@ function AdminScreen({ user, onLogin, onCreated }) {
             ))}
 
             {!loading && !filteredRows.length ? <Text style={styles.emptyText}>No hay datos para mostrar.</Text> : null}
-          </>
-        )}
+        </>
       </ScrollView>
 
       <AdminFormModal
@@ -916,106 +1041,6 @@ function AdminScreen({ user, onLogin, onCreated }) {
         onSave={sendReason}
       />
     </KeyboardAvoidingView>
-  );
-}
-
-function AdminProductPanel({ user, onCreated }) {
-  const [destinos, setDestinos] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
-  const [form, setForm] = useState(() => createDefaultAdminForm());
-
-  useEffect(() => {
-    loadDestinosForProduct();
-  }, []);
-
-  async function loadDestinosForProduct() {
-    setLoading(true);
-    setError("");
-    try {
-      const rows = await listDestinos(user?.token);
-      setDestinos(rows);
-      if (!form.destinoGuid && rows[0]) setForm((prev) => ({ ...prev, destinoGuid: idOf(rows[0]) }));
-    } catch (err) {
-      setError(err.message || "No se pudieron cargar destinos.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function publishProduct() {
-    if (
-      !form.destinoGuid ||
-      !form.nombre.trim() ||
-      !form.descripcion.trim() ||
-      !form.direccion.trim() ||
-      !form.puntoEncuentro.trim() ||
-      !Number(form.precio || 0) ||
-      !Number(form.cupos || 0) ||
-      !form.fecha.trim() ||
-      !form.horaInicio.trim() ||
-      !form.horaFin.trim()
-    ) {
-      setError("Completa destino, nombre, descripcion, direccion, punto de encuentro, precio, cupos y horario.");
-      return;
-    }
-    setSaving(true);
-    setError("");
-    setMessage("");
-    try {
-      const created = await adminCreateProductExperience(form, user.token);
-      setMessage(`Producto publicado correctamente. Cupos disponibles: ${created.cupos}.`);
-      onCreated?.(created.atraccionGuid);
-      setForm(createDefaultAdminForm());
-    } catch (err) {
-      setError(err.message || "No se pudo crear la experiencia.");
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <View style={styles.panel}>
-      <Text style={styles.sectionTitle}>Publicar producto</Text>
-      <Text style={styles.detailText}>
-        Completa los datos principales de la experiencia y define su disponibilidad inicial.
-      </Text>
-
-      <Text style={styles.label}>Destino</Text>
-      {loading ? <ActivityIndicator color={colors.terracotta} /> : null}
-      <View style={styles.optionWrap}>
-        {destinos.map((destino) => {
-          const guid = idOf(destino);
-          return (
-            <Pressable
-              key={guid}
-              style={[styles.choiceChip, form.destinoGuid === guid && styles.choiceChipActive]}
-              onPress={() => setForm({ ...form, destinoGuid: guid })}
-            >
-              <Text style={[styles.choiceText, form.destinoGuid === guid && styles.choiceTextActive]}>
-                {destino.nombre || destino.Nombre}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
-
-      <LabeledInput label="Nombre" value={form.nombre} onChangeText={(v) => setForm({ ...form, nombre: v })} />
-      <LabeledInput label="Descripcion" value={form.descripcion} multiline onChangeText={(v) => setForm({ ...form, descripcion: v })} />
-      <LabeledInput label="Precio" value={form.precio} keyboardType="decimal-pad" onChangeText={(v) => setForm({ ...form, precio: v })} />
-      <LabeledInput label="Cupos" value={form.cupos} keyboardType="number-pad" onChangeText={(v) => setForm({ ...form, cupos: v.replace(/\D/g, "") })} />
-      <LabeledInput label="Fecha" value={form.fecha} onChangeText={(v) => setForm({ ...form, fecha: v })} helper="Formato: YYYY-MM-DD" />
-      <View style={styles.twoCols}>
-        <LabeledInput label="Inicio" value={form.horaInicio} onChangeText={(v) => setForm({ ...form, horaInicio: v })} helper="HH:MM" />
-        <LabeledInput label="Fin" value={form.horaFin} onChangeText={(v) => setForm({ ...form, horaFin: v })} helper="HH:MM" />
-      </View>
-
-      {error ? <Notice type="bad" text={error} /> : null}
-      {message ? <Notice type="good" text={message} /> : null}
-      <PrimaryButton label={saving ? "Publicando..." : "Publicar producto"} disabled={saving} onPress={publishProduct} />
-    </View>
   );
 }
 
@@ -1324,16 +1349,20 @@ function Receipt({ factura, reserva }) {
 
 function readableError(error, fallback) {
   if (!error) return fallback;
+  const message = String(error.message || "");
+  if (message.toLowerCase().includes("dateonly") || message.includes("$.fecha")) {
+    return "La fecha no tiene un formato valido. Usa dia/mes/anio, por ejemplo 30/06/2026.";
+  }
   if (error.status === 400) {
     const validation = error.payload?.errors || error.payload?.validationErrors;
     if (validation) return Object.values(validation).flat().join(" ");
-    return error.message || "Los datos no son validos.";
+    return message || "Los datos no son validos.";
   }
   if (error.status === 401 || error.status === 403) return "No tienes permisos para esta accion.";
   if (error.status === 404) return "El registro ya no existe o la ruta no esta disponible.";
   if (error.status === 409) return "Ya existe un registro con esos datos o tiene informacion relacionada.";
   if (error.status >= 500) return "El servidor tuvo un problema. Intenta nuevamente.";
-  return error.message || fallback;
+  return message || fallback;
 }
 
 function reservationErrorMessage(error) {
@@ -1349,26 +1378,50 @@ function reservationErrorMessage(error) {
   return error?.message || "No se pudo completar la reserva.";
 }
 
+function validatePayment(payment, customer) {
+  const digits = String(payment.cardNumber || "").replace(/\D/g, "");
+  if (!payment.cardName?.trim()) return "Escribe el nombre que aparece en la tarjeta.";
+  if (digits.length < 12) return "Ingresa un numero de tarjeta valido.";
+  if (!/^\d{2}\/\d{2}$/.test(String(payment.expiry || ""))) return "Ingresa el vencimiento en formato MM/AA.";
+  if (String(payment.cvv || "").replace(/\D/g, "").length < 3) return "Ingresa el CVV de la tarjeta.";
+  if (!customer.nombres?.trim() || !customer.apellidos?.trim()) return "Completa nombre y apellido para facturacion.";
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(customer.correo || ""))) return "Ingresa un correo valido para la factura.";
+  if (String(customer.telefono || "").replace(/\D/g, "").length < 7) return "Ingresa un telefono valido para facturacion.";
+  return "";
+}
+
+function formatCardNumber(value) {
+  return String(value || "")
+    .replace(/\D/g, "")
+    .slice(0, 16)
+    .replace(/(.{4})/g, "$1 ")
+    .trim();
+}
+
+function formatExpiry(value) {
+  const digits = String(value || "").replace(/\D/g, "").slice(0, 4);
+  if (digits.length <= 2) return digits;
+  return `${digits.slice(0, 2)}/${digits.slice(2)}`;
+}
+
+function maskCard(value) {
+  const digits = String(value || "").replace(/\D/g, "");
+  if (!digits) return "#### #### #### ####";
+  const last = digits.slice(-4).padStart(4, "#");
+  return `#### #### #### ${last}`;
+}
+
+function reservationCode(reserva) {
+  return reserva?.rev_codigo || reserva?.codigo || reserva?.rev_guid || reserva?.guid || "Reserva";
+}
+
+function reservationTotal(reserva, fallback) {
+  return Number(reserva?.rev_total ?? reserva?.total ?? reserva?.montoTotal ?? fallback ?? 0);
+}
+
 function normalizeTime(value) {
   if (!value) return "";
   return /^\d{2}:\d{2}$/.test(value) ? `${value}:00` : value;
-}
-
-function createDefaultAdminForm() {
-  return {
-    destinoGuid: "",
-    nombre: "",
-    descripcion: "",
-    direccion: "",
-    puntoEncuentro: "",
-    duracionMinutos: "90",
-    precio: "",
-    cupos: "",
-    ticketTitulo: "Entrada general",
-    fecha: tomorrowPlus(7),
-    horaInicio: "09:00",
-    horaFin: "11:00"
-  };
 }
 
 const styles = StyleSheet.create({
@@ -1739,6 +1792,9 @@ const styles = StyleSheet.create({
     fontWeight: "900",
     fontSize: 26
   },
+  reservationCreatedPanel: {
+    marginTop: 4
+  },
   primaryButton: {
     backgroundColor: colors.ink,
     borderRadius: 8,
@@ -1779,6 +1835,54 @@ const styles = StyleSheet.create({
   },
   badText: {
     color: colors.bad
+  },
+  paymentPanel: {
+    backgroundColor: colors.paper,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 14,
+    marginTop: 14
+  },
+  paymentSummary: {
+    flexDirection: "row",
+    gap: 10,
+    marginTop: 12,
+    marginBottom: 12
+  },
+  paymentSummaryCell: {
+    flex: 1,
+    backgroundColor: colors.sand,
+    borderRadius: 8,
+    padding: 12
+  },
+  cardPreview: {
+    backgroundColor: colors.ink,
+    borderRadius: 8,
+    padding: 16,
+    marginVertical: 12
+  },
+  cardPreviewLabel: {
+    color: colors.sandDark,
+    fontSize: 12,
+    fontWeight: "900",
+    marginBottom: 12
+  },
+  cardNumber: {
+    color: "white",
+    fontSize: 20,
+    fontWeight: "900",
+    letterSpacing: 0
+  },
+  cardPreviewFooter: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    gap: 10,
+    marginTop: 18
+  },
+  cardName: {
+    color: colors.sandDark,
+    fontWeight: "800"
   },
   receipt: {
     backgroundColor: "#fff9dd",
@@ -2024,5 +2128,8 @@ const styles = StyleSheet.create({
   twoCols: {
     flexDirection: "row",
     gap: 10
+  },
+  flexField: {
+    flex: 1
   }
 });

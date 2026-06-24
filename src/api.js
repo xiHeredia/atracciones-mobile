@@ -142,92 +142,6 @@ export async function confirmarPago(reservaGuid, body, token) {
   return unwrap(payload) || {};
 }
 
-export async function listDestinos(token) {
-  const payload = await request("/api/v1/destinos", { token });
-  return Array.isArray(unwrap(payload)) ? unwrap(payload) : [];
-}
-
-export async function adminCreateProductExperience(form, token) {
-  const atraccionBody = {
-    destinoGuid: form.destinoGuid,
-    nombre: form.nombre.trim(),
-    descripcion: form.descripcion.trim(),
-    direccion: form.direccion.trim(),
-    duracionMinutos: Number(form.duracionMinutos || 90),
-    puntoEncuentro: form.puntoEncuentro.trim(),
-    precioReferencia: Number(form.precio || 0),
-    incluyeAcompaniante: false,
-    incluyeTransporte: false
-  };
-
-  await request("/api/v1/atracciones", {
-    method: "POST",
-    body: atraccionBody,
-    token
-  });
-
-  const created = await findAtraccionByName(form.nombre.trim());
-  const atraccionGuid = idOf(created);
-  if (!atraccionGuid) throw new Error("La atraccion se creo, pero no se pudo recuperar su identificador.");
-
-  const ticketBody = {
-    atraccionGuid,
-    titulo: form.ticketTitulo.trim(),
-    precio: Number(form.precio || 0),
-    tipoParticipante: "Adulto",
-    capacidadMaxima: Number(form.cupos || 1),
-    cuposDisponibles: Number(form.cupos || 1)
-  };
-
-  await request("/api/v1/tickets", {
-    method: "POST",
-    body: ticketBody,
-    token
-  });
-
-  const ticketsPayload = await request(`/api/v1/atracciones/${atraccionGuid}/tickets`, { token });
-  const tickets = Array.isArray(unwrap(ticketsPayload)) ? unwrap(ticketsPayload) : [];
-  const ticket =
-    tickets.find((item) => String(item.titulo || "").trim() === ticketBody.titulo) ||
-    tickets[tickets.length - 1];
-  const ticketGuid = idOf(ticket);
-  if (!ticketGuid) throw new Error("La atraccion se creo, pero no se pudo recuperar el ticket.");
-
-  const horarioBody = {
-    ticketGuid,
-    fecha: form.fecha,
-    horaInicio: toTimeWithSeconds(form.horaInicio),
-    horaFin: toTimeWithSeconds(form.horaFin),
-    cuposDisponibles: Number(form.cupos || 1)
-  };
-
-  await request("/api/v1/horarios", {
-    method: "POST",
-    body: horarioBody,
-    token
-  });
-
-  return {
-    atraccionGuid,
-    ticketGuid,
-    nombre: form.nombre.trim(),
-    cupos: Number(form.cupos || 1),
-    fecha: form.fecha,
-    horaInicio: form.horaInicio,
-    horaFin: form.horaFin
-  };
-}
-
-async function findAtraccionByName(nombre) {
-  const payload = await request(`/api/v1/atracciones?nombre=${encodeURIComponent(nombre)}`);
-  const rows = Array.isArray(unwrap(payload)) ? unwrap(payload) : [];
-  return rows.find((item) => sameText(item.nombre, nombre)) || rows[0];
-}
-
-function sameText(a, b) {
-  return String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
-}
-
 export function idOf(row) {
   return row?.guid || row?.Guid || row?.id || row?.Id || row?.atr_guid || row?.at_guid;
 }
@@ -273,9 +187,4 @@ export function normalizeHorario(row) {
     horaFin: row?.hora_fin || row?.horaFin,
     cupos: Number(row?.cupos ?? row?.cuposDisponibles ?? 0)
   };
-}
-
-function toTimeWithSeconds(value) {
-  if (!value) return "09:00:00";
-  return /^\d{2}:\d{2}$/.test(value) ? `${value}:00` : value;
 }

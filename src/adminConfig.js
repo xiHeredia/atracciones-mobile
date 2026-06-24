@@ -17,16 +17,6 @@ const rs = (name, label, lookupKey, required = true, extra = {}) => ({
 
 export const ADMIN_MODULES = [
   {
-    key: "product",
-    label: "Nuevo producto",
-    single: "producto",
-    resource: "product",
-    help: "Publica una experiencia con su ticket y horario de venta.",
-    table: [],
-    form: [],
-    special: "product"
-  },
-  {
     key: "atracciones",
     label: "Atracciones",
     single: "atraccion",
@@ -87,7 +77,7 @@ export const ADMIN_MODULES = [
     table: ["id", "ticketId", "fecha", "horaInicio", "horaFin", "cuposDisponibles"],
     form: [
       rs("ticketId", "Ticket", "tickets"),
-      f("fecha", "Fecha", "date"),
+      f("fecha", "Fecha", "date", true, { helper: "Ej: 30/06/2026" }),
       f("horaInicio", "Hora inicio", "time"),
       f("horaFin", "Hora fin", "time", true, { helper: "Debe ser posterior a la hora de inicio" }),
       f("cuposDisponibles", "Cupos disponibles", "number")
@@ -414,7 +404,7 @@ export function normalizeAdminBody(resource, body) {
     case "horarios":
       return {
         ticketGuid: value("ticketId") ?? value("ticketGuid"),
-        fecha: value("fecha"),
+        fecha: normalizeDateOnly(value("fecha")),
         horaInicio: withSeconds(value("horaInicio")),
         horaFin: withSeconds(value("horaFin")),
         cuposDisponibles: value("cuposDisponibles")
@@ -452,6 +442,7 @@ export function normalizeFormValues(module, form, editing) {
     if (val === "" && !field.required) val = null;
     if (field.type === "number" && val !== null && val !== "") val = Number(val);
     if (field.type === "time" && val && typeof val === "string") val = withSeconds(val);
+    if (field.type === "date" && val && typeof val === "string") val = normalizeDateOnly(val);
     body[field.name] = val;
   });
   if (editing?.id) body.id = editing.id;
@@ -494,4 +485,24 @@ export function short(value) {
 function withSeconds(value) {
   if (!value) return value;
   return /^\d{2}:\d{2}$/.test(value) ? `${value}:00` : value;
+}
+
+function normalizeDateOnly(value) {
+  if (!value) return value;
+  const text = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+
+  const slash = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (slash) {
+    const [, day, month, year] = slash;
+    return `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`;
+  }
+
+  const dash = text.match(/^(\d{1,2})-(\d{1,2})-(\d{4})$/);
+  if (dash) {
+    const [, day, month, year] = dash;
+    return `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`;
+  }
+
+  return text;
 }
